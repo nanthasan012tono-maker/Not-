@@ -1,0 +1,299 @@
+--[[
+    Key Auth System
+    - คีย์ 1 วัน  → ล็อกเครื่อง (ใช้ได้ 1 เครื่อง)
+    - คีย์ถาวร   → ใช้ได้หลายเครื่อง
+]]
+
+local Players = game:GetService("Players")
+local HttpService = game:GetService("HttpService")
+local LocalPlayer = Players.LocalPlayer
+local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
+
+local old = PlayerGui:FindFirstChild("KeyAuthUI")
+if old then old:Destroy() end
+
+local function getHWID()
+    local hwid = "UNKNOWN"
+    pcall(function()
+        if gethwid then
+            hwid = tostring(gethwid())
+        elseif get_hwid then
+            hwid = tostring(get_hwid())
+        end
+    end)
+    if hwid == "UNKNOWN" then
+        pcall(function()
+            hwid = game:GetService("RbxAnalyticsService"):GetClientId()
+        end)
+    end
+    if not hwid or hwid == "" or hwid == "UNKNOWN" then
+        hwid = tostring(LocalPlayer.UserId) .. "_" .. tostring(os.time() % 100000)
+    end
+    return hwid
+end
+
+local currentHWID = getHWID()
+
+local function getExpireIn1Day()
+    return os.date("%Y-%m-%d", os.time() + 86400)
+end
+
+local expireDate = getExpireIn1Day()
+
+local KeyConfig = {
+    Enabled = true,
+
+    CorrectKeys = {
+        -- คีย์ 1 วัน (ล็อกเครื่อง)
+        "BS-A7X9K2M4",
+        "BS-P3Q8R1T6",
+        "BS-Z5W2Y9N7",
+        "BS-L4C6V8B1",
+        "BS-H9J3F5D2",
+        "BS-M1K7X4P8",
+        "BS-R6T2Q9W3",
+        "BS-N8Y5L1C7",
+        "BS-V3B9H6J4",
+        "BS-D2F8M5K1",
+
+        -- คีย์ถาวร (ใช้ได้หลายเครื่อง)
+        "BS-PERM-9X2K7M4Q"
+    },
+
+    -- คีย์ที่ไม่มีในตารางนี้ = ถาวร (ไม่หมดอายุ)
+    ExpireDates = {
+        ["BS-A7X9K2M4"] = expireDate,
+        ["BS-P3Q8R1T6"] = expireDate,
+        ["BS-Z5W2Y9N7"] = expireDate,
+        ["BS-L4C6V8B1"] = expireDate,
+        ["BS-H9J3F5D2"] = expireDate,
+        ["BS-M1K7X4P8"] = expireDate,
+        ["BS-R6T2Q9W3"] = expireDate,
+        ["BS-N8Y5L1C7"] = expireDate,
+        ["BS-V3B9H6J4"] = expireDate,
+        ["BS-D2F8M5K1"] = expireDate
+    },
+
+    -- คีย์ที่ไม่ต้องล็อกเครื่อง
+    NoDeviceLockKeys = {
+        ["BS-PERM-9X2K7M4Q"] = true
+    },
+
+    DeviceLock = {
+        Enabled = true,
+        Bound = {}
+    },
+
+    MaxAttempts = 3,
+    KickOnFail = true,
+
+    PurchaseSystem = {
+        Enabled = true,
+        HideBuyerName = true,
+        WebhookURL = "https://discord.com/api/webhooks/YOUR_ID/YOUR_TOKEN",
+        PriceText = "คีย์ 1 วัน (ล็อกเครื่อง) / คีย์ถาวร (หลายเครื่อง)",
+        ContactText = "ทัก Discord: yourname#0000"
+    }
+}
+
+local attempts = 0
+local usedKeys = {}
+
+local function notify(title, text, duration)
+    pcall(function()
+        game:GetService("StarterGui"):SetCore("SendNotification", {
+            Title = title,
+            Text = text,
+            Duration = duration or 4
+        })
+    end)
+end
+
+local function isExpired(dateStr)
+    if not dateStr then return false end
+    local y, m, d = dateStr:match("(%d+)-(%d+)-(%d+)")
+    if not y then return false end
+    local t = os.time({year = tonumber(y), month = tonumber(m), day = tonumber(d), hour = 23, min = 59})
+    return os.time() > t
+end
+
+local function sendPrivateWebhook(action, key, extra)
+    local cfg = KeyConfig.PurchaseSystem
+    if not cfg.Enabled or not cfg.WebhookURL or cfg.WebhookURL:find("YOUR_") then return end
+
+    local buyerDisplay = cfg.HideBuyerName and "ผู้ซื้อนิรนาม" or (LocalPlayer.Name .. " (" .. LocalPlayer.UserId .. ")")
+
+    local data = {
+        username = "Key System (Private)",
+        embeds = {{
+            title = action,
+            color = 3447003,
+            fields = {
+                {name = "ผู้ซื้อ", value = buyerDisplay, inline = true},
+                {name = "คีย์", value = "||" .. (key or "-") .. "||", inline = true},
+                {name = "HWID", value = "||" .. currentHWID .. "||", inline = false},
+                {name = "รายละเอียด", value = extra or "-", inline = false},
+                {name = "เวลา", value = os.date("%Y-%m-%d %H:%M:%S"), inline = true}
+            }
+        }}
+    }
+
+    pcall(function()
+        HttpService:PostAsync(cfg.WebhookURL, HttpService:JSONEncode(data), Enum.HttpContentType.ApplicationJson)
+    end)
+end
+
+local function checkKey(input)
+    input = tostring(input or ""):gsub("%s+", "")
+
+    if usedKeys[input] then
+        return false, "คีย์นี้ถูกใช้ไปแล้วในเซสชันนี้"
+    end
+
+    for _, k in ipairs(KeyConfig.CorrectKeys) do
+        if k == input then
+            local exp = KeyConfig.ExpireDates[k]
+
+            -- เช็คหมดอายุ
+            if isExpired(exp) then
+                sendPrivateWebhook("❌ คีย์หมดอายุ", input, "คีย์หมดอายุแล้ว")
+                return false, "คีย์หมดอายุแล้ว"
+            end
+
+            -- เช็คล็อกเครื่อง (ข้ามถ้าเป็นคีย์ถาวร)
+            local skipDeviceLock = KeyConfig.NoDeviceLockKeys[k] == true
+
+            if KeyConfig.DeviceLock.Enabled and not skipDeviceLock then
+                local boundHWID = KeyConfig.DeviceLock.Bound[k]
+                if boundHWID then
+                    if boundHWID \~= currentHWID then
+                        sendPrivateWebhook("❌ ล็อกเครื่อง", input, "พยายามใช้คีย์บนเครื่องอื่น")
+                        return false, "คีย์นี้ถูกล็อกกับเครื่องอื่นแล้ว"
+                    end
+                else
+                    KeyConfig.DeviceLock.Bound[k] = currentHWID
+                    sendPrivateWebhook("🔒 ผูกเครื่องสำเร็จ", input, "คีย์ถูกผูกกับเครื่องนี้แล้ว")
+                end
+            end
+
+            usedKeys[input] = true
+
+            local msg
+            if skipDeviceLock then
+                msg = "คีย์ถาวรถูกต้อง (ใช้ได้หลายเครื่อง)"
+            else
+                msg = "คีย์ถูกต้อง (หมดอายุ " .. tostring(exp) .. ") | ล็อกเครื่องแล้ว"
+            end
+
+            sendPrivateWebhook("✅ ใช้คีย์สำเร็จ", input, msg)
+            return true, msg
+        end
+    end
+
+    sendPrivateWebhook("❌ คีย์ผิด", input, "ใส่คีย์ไม่ถูกต้อง")
+    return false, "คีย์ไม่ถูกต้อง"
+end
+
+local function createKeyUI(onSuccess)
+    local gui = Instance.new("ScreenGui")
+    gui.Name = "KeyAuthUI"
+    gui.ResetOnSpawn = false
+    gui.Parent = PlayerGui
+
+    local main = Instance.new("Frame")
+    main.Size = UDim2.fromOffset(340, 280)
+    main.Position = UDim2.new(0.5, -170, 0.5, -140)
+    main.BackgroundColor3 = Color3.fromRGB(16, 16, 20)
+    main.BorderSizePixel = 0
+    main.Parent = gui
+    Instance.new("UICorner", main).CornerRadius = UDim.new(0, 12)
+
+    local stroke = Instance.new("UIStroke", main)
+    stroke.Color = Color3.fromRGB(255, 60, 60)
+    stroke.Thickness = 1.5
+
+    local title = Instance.new("TextLabel")
+    title.Size = UDim2.new(1, 0, 0, 38)
+    title.BackgroundTransparency = 1
+    title.Text = "KEY AUTH | ล็อกเครื่อง"
+    title.TextColor3 = Color3.fromRGB(255, 255, 255)
+    title.Font = Enum.Font.GothamBold
+    title.TextSize = 15
+    title.Parent = main
+
+    local box = Instance.new("TextBox")
+    box.Size = UDim2.new(1, -40, 0, 36)
+    box.Position = UDim2.fromOffset(20, 48)
+    box.BackgroundColor3 = Color3.fromRGB(28, 28, 34)
+    box.PlaceholderText = "ใส่คีย์ที่นี่..."
+    box.Text = ""
+    box.TextColor3 = Color3.fromRGB(255, 255, 255)
+    box.Font = Enum.Font.Gotham
+    box.TextSize = 14
+    box.Parent = main
+    Instance.new("UICorner", box).CornerRadius = UDim.new(0, 8)
+
+    local submit = Instance.new("TextButton")
+    submit.Size = UDim2.new(1, -40, 0, 36)
+    submit.Position = UDim2.fromOffset(20, 96)
+    submit.BackgroundColor3 = Color3.fromRGB(220, 50, 50)
+    submit.Text = "ยืนยันคีย์"
+    submit.TextColor3 = Color3.fromRGB(255, 255, 255)
+    submit.Font = Enum.Font.GothamBold
+    submit.TextSize = 14
+    submit.Parent = main
+    Instance.new("UICorner", submit).CornerRadius = UDim.new(0, 8)
+
+    local buyBtn = Instance.new("TextButton")
+    buyBtn.Size = UDim2.new(1, -40, 0, 34)
+    buyBtn.Position = UDim2.fromOffset(20, 144)
+    buyBtn.BackgroundColor3 = Color3.fromRGB(40, 40, 48)
+    buyBtn.Text = "ซื้อคีย์ (ปิดชื่อ)"
+    buyBtn.TextColor3 = Color3.fromRGB(200, 200, 210)
+    buyBtn.Font = Enum.Font.Gotham
+    buyBtn.TextSize = 13
+    buyBtn.Parent = main
+    Instance.new("UICorner", buyBtn).CornerRadius = UDim.new(0, 8)
+
+    local info = Instance.new("TextLabel")
+    info.Size = UDim2.new(1, -40, 0, 70)
+    info.Position = UDim2.fromOffset(20, 190)
+    info.BackgroundTransparency = 1
+    info.Text = KeyConfig.PurchaseSystem.PriceText .. "\n" .. KeyConfig.PurchaseSystem.ContactText
+    info.TextColor3 = Color3.fromRGB(150, 150, 160)
+    info.Font = Enum.Font.Gotham
+    info.TextSize = 12
+    info.TextWrapped = true
+    info.Parent = main
+
+    submit.MouseButton1Click:Connect(function()
+        local ok, msg = checkKey(box.Text)
+        if ok then
+            notify("Key System", msg, 5)
+            gui:Destroy()
+            if onSuccess then onSuccess() end
+        else
+            attempts += 1
+            local left = KeyConfig.MaxAttempts - attempts
+            notify("Key System", msg .. " | เหลือ " .. left .. " ครั้ง", 4)
+            if attempts >= KeyConfig.MaxAttempts and KeyConfig.KickOnFail then
+                LocalPlayer:Kick("ใส่คีย์ผิดหลายครั้ง")
+            end
+        end
+    end)
+
+    buyBtn.MouseButton1Click:Connect(function()
+        sendPrivateWebhook("🛒 มีคนสนใจซื้อคีย์", "-", "กดปุ่มซื้อคีย์ (ปิดชื่อ)")
+        notify("ระบบซื้อ", "ระบบปิดชื่อแล้ว\n" .. KeyConfig.PurchaseSystem.ContactText, 6)
+        pcall(function()
+            setclipboard(KeyConfig.PurchaseSystem.ContactText)
+        end)
+    end)
+end
+
+if KeyConfig.Enabled then
+    createKeyUI(function()
+        print("[Key Auth] ผ่านคีย์เรียบร้อย | HWID: " .. currentHWID)
+        -- loadstring(game:HttpGet("ลิงก์สคริปต์ฟาร์ม"))()
+    end)
+end
