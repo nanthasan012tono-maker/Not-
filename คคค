@@ -1,0 +1,502 @@
+local Players = game:GetService("Players")
+local PathfindingService = game:GetService("PathfindingService")
+local RunService = game:GetService("RunService")
+local UIS = game:GetService("UserInputService")
+local LP = Players.LocalPlayer
+local PG = LP:WaitForChild("PlayerGui")
+
+for _, n in ipairs({"KeyAuthUI", "FunctionMenuUI"}) do
+	local o = PG:FindFirstChild(n)
+	if o then o:Destroy() end
+end
+
+local function getHWID()
+	local id = "UNK"
+	pcall(function()
+		if gethwid then id = tostring(gethwid())
+		elseif get_hwid then id = tostring(get_hwid()) end
+	end)
+	if id == "UNK" or id == "" then
+		pcall(function() id = game:GetService("RbxAnalyticsService"):GetClientId() end)
+	end
+	return id \~= "UNK" and id or tostring(LP.UserId)
+end
+local HWID = getHWID()
+local DAY = os.date("%Y-%m-%d", os.time() + 86400)
+local KEYS = {
+	["BS-PERM-9X2K7M4Q"] = {perm = true},
+	["BS-A7X9K2M4"] = {exp = DAY}, ["BS-P3Q8R1T6"] = {exp = DAY},
+	["BS-Z5W2Y9N7"] = {exp = DAY}, ["BS-L4C6V8B1"] = {exp = DAY},
+	["BS-H9J3F5D2"] = {exp = DAY}, ["BS-M1K7X4P8"] = {exp = DAY},
+	["BS-R6T2Q9W3"] = {exp = DAY}, ["BS-N8Y5L1C7"] = {exp = DAY},
+	["BS-V3B9H6J4"] = {exp = DAY}, ["BS-D2F8M5K1"] = {exp = DAY},
+}
+local bound, tries = {}, 0
+
+local F = {
+	Janitor = false, ATM = false, Cook = false, AutoDeposit = false,
+	Speed = false, BuyItems = true, AutoDrive = true,
+	VehicleMode = "Walk", ATMLevel = 1
+}
+
+local function notify(t, m)
+	pcall(function()
+		game:GetService("StarterGui"):SetCore("SendNotification", {Title = t, Text = m, Duration = 3})
+	end)
+end
+
+local function root()
+	local c = LP.Character
+	return c and (c:FindFirstChild("HumanoidRootPart") or c:FindFirstChild("Torso"))
+end
+local function hum()
+	local c = LP.Character
+	return c and c:FindFirstChildOfClass("Humanoid")
+end
+
+local function getVehicleSeat()
+	local r = root()
+	if not r then return nil end
+	local seat = r.Parent
+	if seat and (seat:IsA("VehicleSeat") or seat:IsA("Seat")) then
+		return seat
+	end
+	return nil
+end
+
+local function safeMoveTo(targetPos)
+	local r, h = root(), hum()
+	if not r or not h then return end
+	local path = PathfindingService:CreatePath({
+		AgentRadius = 2, AgentHeight = 5, AgentCanJump = true, WaypointSpacing = 4
+	})
+	local ok = pcall(function() path:ComputeAsync(r.Position, targetPos) end)
+	if not ok or path.Status \~= Enum.PathStatus.Success then
+		h:MoveTo(targetPos)
+		return
+	end
+	for _, wp in ipairs(path:GetWaypoints()) do
+		if wp.Action == Enum.PathWaypointAction.Jump then h.Jump = true end
+		h:MoveTo(wp.Position)
+		local reached = false
+		local conn = h.MoveToFinished:Connect(function(s) reached = s end)
+		local t = 0
+		while not reached and t < 2.5 do
+			task.wait(0.1)
+			t += 0.1
+			if (r.Position - wp.Position).Magnitude < 4 then break end
+		end
+		if conn then conn:Disconnect() end
+	end
+end
+
+local function autoDrive(targetPos)
+	local seat = getVehicleSeat()
+	if not seat or not F.AutoDrive then return false end
+	local start = os.clock()
+	while os.clock() - start < 6 and getVehicleSeat() do
+		local r = root()
+		if not r then break end
+		local dir = (targetPos - r.Position)
+		dir = Vector3.new(dir.X, 0, dir.Z)
+		if dir.Magnitude < 8 then break end
+		local rayParams = RaycastParams.new()
+		rayParams.FilterDescendantsInstances = {LP.Character}
+		local ray = workspace:Raycast(r.Position, dir.Unit * 8, rayParams)
+		if ray then dir = Vector3.new(-dir.Z, 0, dir.X) end
+		local throttle = math.clamp(dir.Magnitude / 20, 0.2, 0.45)
+		local steer = math.clamp(dir.X / 15, -0.65, 0.65)
+		pcall(function()
+			seat.Throttle = throttle
+			seat.Steer = steer
+		end)
+		task.wait(0.08)
+	end
+	pcall(function()
+		if seat then seat.Throttle = 0 seat.Steer = 0 end
+	end)
+	return true
+end
+
+local function nearestNPC(keywords, maxDist)
+	local r = root()
+	if not r then return nil end
+	local best, bestD
+	for _, model in ipairs(workspace:GetDescendants()) do
+		if model:IsA("Model") and model:FindFirstChildOfClass("Humanoid") and model \~= LP.Character then
+			local name = string.lower(model.Name)
+			local hit = false
+			for _, kw in ipairs(keywords) do
+				if string.find(name, kw, 1, true) then hit = true break end
+			end
+			if hit then
+				local rootPart = model:FindFirstChild("HumanoidRootPart") or model:FindFirstChild("Torso") or model.PrimaryPart
+				if rootPart then
+					local d = (rootPart.Position - r.Position).Magnitude
+					if d <= (maxDist or 400) and (not bestD or d < bestD) then
+						best, bestD = rootPart, d
+					end
+				end
+			end
+		end
+	end
+	return best
+end
+
+local function nearestPrompt(words, maxDist)
+	local r = root()
+	if not r then return nil end
+	local best, bestD
+	for _, p in ipairs(workspace:GetDescendants()) do
+		if p:IsA("ProximityPrompt") and p.Enabled then
+			local blob = string.lower((p.ActionText or "") .. (p.ObjectText or "") .. p.Name)
+			local hit = false
+			for _, w in ipairs(words) do
+				if string.find(blob, w, 1, true) then hit = true break end
+			end
+			if hit then
+				local part = p.Parent and (p.Parent:IsA("BasePart") and p.Parent or p.Parent:FindFirstChildWhichIsA("BasePart"))
+				if part then
+					local d = (part.Position - r.Position).Magnitude
+					if d <= (maxDist or 250) and (not bestD or d < bestD) then
+						best, bestD = p, d
+					end
+				end
+			end
+		end
+	end
+	return best
+end
+
+local function firePrompt(p)
+	if not p then return end
+	pcall(function()
+		p.HoldDuration = 0
+		if fireproximityprompt then fireproximityprompt(p, 1) end
+	end)
+end
+
+local function clickGreenOnly()
+	for _, g in ipairs(PG:GetDescendants()) do
+		if g:IsA("TextButton") or g:IsA("ImageButton") then
+			local text = g:IsA("TextButton") and string.lower(g.Text or "") or ""
+			local bg = g.BackgroundColor3
+			local isGreen = bg and bg.G > 0.5 and bg.G > bg.R and bg.G > bg.B
+			if isGreen and (string.find(text, "finish", 1, true) or string.find(text, "hack", 1, true) or string.find(text, "$10", 1, true) or string.find(string.lower(g.Name), "finish", 1, true) or string.find(string.lower(g.Name), "buy", 1, true)) then
+				pcall(function()
+					if firesignal then firesignal(g.MouseButton1Click) end
+				end)
+				return true
+			end
+		end
+	end
+	return false
+end
+
+local JobItems = {
+	Janitor = {"mop", "buy mop", "janitor"},
+	ATM = {"hack tool", "hacker", "basic hack", "buy hack", "swiper", "sam"},
+	Cook = {"steak", "meat", "fridge", "buy steak", "cook"}
+}
+
+local JobNPC = {
+	Janitor = {"janitor", "cleaner", "mop"},
+	ATM = {"sam", "atm", "hacker", "bank"},
+	Cook = {"cook", "chef", "kitchen"}
+}
+
+local function hasTool(nameKeywords)
+	local char = LP.Character
+	local bp = LP:FindFirstChild("Backpack")
+	local function check(container)
+		if not container then return false end
+		for _, item in ipairs(container:GetChildren()) do
+			if item:IsA("Tool") then
+				local n = string.lower(item.Name)
+				for _, kw in ipairs(nameKeywords) do
+					if string.find(n, kw, 1, true) then return true end
+				end
+			end
+		end
+		return false
+	end
+	return check(char) or check(bp)
+end
+
+local function buyForJob(jobName)
+	if not F.BuyItems then return end
+	local keywords = JobItems[jobName]
+	if not keywords or hasTool(keywords) then return end
+
+	-- หา Sam ก่อนสำหรับ Hack Tool
+	local npc = nearestNPC({"sam"}, 400)
+	if npc then
+		notify("Shop", "กำลังไปหา Sam ซื้อ Basic Hack Tool")
+		if getVehicleSeat() then
+			autoDrive(npc.Position)
+		else
+			safeMoveTo(npc.Position)
+		end
+		task.wait(0.6)
+		local p = nearestPrompt({"talk", "shop", "buy", "sam"}, 12)
+		if p then firePrompt(p) end
+		task.wait(1.2)
+		-- กดปุ่มสีเขียว $10
+		for i = 1, 8 do
+			if clickGreenOnly() then
+				notify("Shop", "ซื้อ Basic Hack Tool สำเร็จ")
+				break
+			end
+			task.wait(0.2)
+		end
+		task.wait(0.8)
+		return
+	end
+
+	local p = nearestPrompt(keywords, 300)
+	if p then
+		notify("Shop", "กำลังไปซื้อของสำหรับ " .. jobName)
+		if getVehicleSeat() then
+			autoDrive(p.Parent.Position)
+		else
+			safeMoveTo(p.Parent.Position)
+		end
+		task.wait(0.5)
+		firePrompt(p)
+		task.wait(1)
+	end
+end
+
+local function goToTarget(pos)
+	if getVehicleSeat() and F.AutoDrive then
+		autoDrive(pos)
+	else
+		safeMoveTo(pos)
+	end
+end
+
+local function trySit()
+	if getVehicleSeat() then return end
+	local r = root()
+	if not r then return end
+	local seat = nearestPrompt({"sit", "enter", "drive", "ride"}, 18)
+	if seat then
+		safeMoveTo(seat.Parent.Position)
+		task.wait(0.3)
+		firePrompt(seat)
+		task.wait(0.8)
+	end
+end
+
+local function goToJobNPC(jobName)
+	local keywords = JobNPC[jobName]
+	if not keywords then return end
+	local npc = nearestNPC(keywords, 500)
+	if npc then
+		notify(jobName, "ขับไปหา NPC")
+		goToTarget(npc.Position)
+		task.wait(0.5)
+	end
+end
+
+local function doJanitor()
+	buyForJob("Janitor")
+	goToJobNPC("Janitor")
+	local p = nearestPrompt({"clean", "mop", "puddle", "stain"}, 200)
+	if not p then return end
+	goToTarget(p.Parent.Position)
+	task.wait(0.3)
+	firePrompt(p)
+end
+
+local function doATM()
+	buyForJob("ATM")
+	goToJobNPC("ATM")
+	local level = math.clamp(F.ATMLevel, 1, 90)
+	local words = {"hack", "atm"}
+	if level >= 30 then table.insert(words, "sixpack") end
+	if level >= 60 then table.insert(words, "advanced") end
+	local p = nearestPrompt(words, 300)
+	if not p then return end
+	goToTarget(p.Parent.Position)
+	task.wait(0.4)
+	firePrompt(p)
+	for i = 1, 12 do
+		if clickGreenOnly() then break end
+		task.wait(0.15)
+	end
+	notify("ATM", "แฮก Level " .. level)
+end
+
+local function doCook()
+	buyForJob("Cook")
+	goToJobNPC("Cook")
+	if clickGreenOnly() then
+		notify("Cook", "กด Finish")
+		return
+	end
+	local r = root()
+	if not r then return end
+	local arrow
+	for _, d in ipairs(workspace:GetDescendants()) do
+		if string.find(string.lower(d.Name), "arrow") and (d:IsA("BasePart") or d:IsA("Model")) then
+			local part = d:IsA("BasePart") and d or d:FindFirstChildWhichIsA("BasePart")
+			if part and (part.Position - r.Position).Magnitude < 40 then
+				arrow = part
+				break
+			end
+		end
+	end
+	if arrow then
+		local dir = Vector3.new(arrow.CFrame.LookVector.X, 0, arrow.CFrame.LookVector.Z)
+		if dir.Magnitude > 0.1 then
+			goToTarget(r.Position + dir.Unit * 8)
+		end
+	end
+	local p = nearestPrompt({"cook", "grill", "steak", "fridge", "grab"}, 25)
+	if p then
+		goToTarget(p.Parent.Position)
+		task.wait(0.2)
+		firePrompt(p)
+	end
+end
+
+local function summonVehicle()
+	if F.VehicleMode == "Walk" then return end
+	if getVehicleSeat() then return end
+	local word = F.VehicleMode == "Car" and "car" or "bike"
+	local p = nearestPrompt({"spawn", word, "vehicle", "summon"}, 120)
+	if p then
+		safeMoveTo(p.Parent.Position)
+		task.wait(0.4)
+		firePrompt(p)
+		notify("Vehicle", "เรียก " .. F.VehicleMode)
+		task.wait(1.8)
+		trySit()
+	end
+end
+
+task.spawn(function()
+	while true do
+		if F.Cook then pcall(clickGreenOnly) end
+		task.wait(0.1)
+	end
+end)
+
+task.spawn(function()
+	while true do
+		pcall(function()
+			summonVehicle()
+			trySit()
+			if F.Janitor then doJanitor()
+			elseif F.Cook then doCook()
+			elseif F.ATM then doATM() end
+		end)
+		local h = hum()
+		if h then h.WalkSpeed = F.Speed and 22 or 16 end
+		task.wait(0.7)
+	end
+end)
+
+local function corner(p) local c = Instance.new("UICorner") c.CornerRadius = UDim.new(0,8) c.Parent = p end
+
+local function keyMenu(onSuccess)
+	local gui = Instance.new("ScreenGui", PG)
+	gui.Name = "KeyAuthUI"
+	local f = Instance.new("Frame", gui)
+	f.Size = UDim2.fromOffset(300, 160)
+	f.Position = UDim2.new(0.5,-150,0.5,-80)
+	f.BackgroundColor3 = Color3.fromRGB(18,18,22)
+	corner(f)
+	local tb = Instance.new("TextBox", f)
+	tb.Size = UDim2.new(1,-30,0,36)
+	tb.Position = UDim2.fromOffset(15,40)
+	tb.PlaceholderText = "ใส่คีย์"
+	tb.Text = ""
+	corner(tb)
+	local btn = Instance.new("TextButton", f)
+	btn.Size = UDim2.new(1,-30,0,36)
+	btn.Position = UDim2.fromOffset(15,90)
+	btn.Text = "ยืนยัน"
+	btn.BackgroundColor3 = Color3.fromRGB(220,50,50)
+	corner(btn)
+	btn.MouseButton1Click:Connect(function()
+		local k = tb.Text:gsub("%s+","")
+		local data = KEYS[k]
+		if data and (data.perm or not data.exp or os.time() < os.time({year=tonumber(data.exp:sub(1,4)),month=tonumber(data.exp:sub(6,7)),day=tonumber(data.exp:sub(9,10)),hour=23})) then
+			if not data.perm and bound[k] and bound[k] \~= HWID then
+				notify("Key","ล็อกเครื่องอื่น") return
+			end
+			bound[k] = HWID
+			gui:Destroy()
+			onSuccess()
+		else
+			tries += 1
+			notify("Key","ผิด ("..tries..")")
+			if tries >= 5 then gui:Destroy() end
+		end
+	end)
+end
+
+local function functionMenu()
+	local gui = Instance.new("ScreenGui", PG)
+	gui.Name = "FunctionMenuUI"
+	local f = Instance.new("Frame", gui)
+	f.Size = UDim2.fromOffset(260, 460)
+	f.Position = UDim2.new(0,20,0.2,0)
+	f.BackgroundColor3 = Color3.fromRGB(16,16,20)
+	corner(f)
+	local title = Instance.new("TextLabel", f)
+	title.Size = UDim2.new(1,0,0,34)
+	title.Text = "BLOCKSPIN FARM"
+	title.TextColor3 = Color3.new(1,1,1)
+	title.Font = Enum.Font.GothamBold
+	title.BackgroundColor3 = Color3.fromRGB(24,24,28)
+	corner(title)
+
+	local toggles = {
+		{"Janitor","Janitor"}, {"ATM Farm","ATM"}, {"Cook","Cook"},
+		{"Auto Deposit","AutoDeposit"}, {"Speed","Speed"}, {"Buy Items","BuyItems"}, {"Auto Drive","AutoDrive"}
+	}
+	for i, t in ipairs(toggles) do
+		local b = Instance.new("TextButton", f)
+		b.Size = UDim2.new(1,-16,0,32)
+		b.Position = UDim2.fromOffset(8, 42 + (i-1)*36)
+		b.Text = t[1] .. " : OFF"
+		b.BackgroundColor3 = Color3.fromRGB(28,28,34)
+		b.TextColor3 = Color3.new(1,1,1)
+		corner(b)
+		b.MouseButton1Click:Connect(function()
+			F[t[2]] = not F[t[2]]
+			b.Text = t[1] .. " : " .. (F[t[2]] and "ON" or "OFF")
+			b.TextColor3 = F[t[2]] and Color3.fromRGB(80,220,120) or Color3.fromRGB(255,90,90)
+		end)
+	end
+
+	local lvl = Instance.new("TextButton", f)
+	lvl.Size = UDim2.new(1,-16,0,32)
+	lvl.Position = UDim2.fromOffset(8, 298)
+	lvl.Text = "ATM Level: " .. F.ATMLevel
+	lvl.BackgroundColor3 = Color3.fromRGB(40,40,48)
+	corner(lvl)
+	lvl.MouseButton1Click:Connect(function()
+		F.ATMLevel = F.ATMLevel >= 90 and 1 or F.ATMLevel + 15
+		lvl.Text = "ATM Level: " .. F.ATMLevel
+	end)
+
+	local veh = Instance.new("TextButton", f)
+	veh.Size = UDim2.new(1,-16,0,32)
+	veh.Position = UDim2.fromOffset(8, 336)
+	veh.Text = "Vehicle: " .. F.VehicleMode
+	veh.BackgroundColor3 = Color3.fromRGB(40,40,48)
+	corner(veh)
+	veh.MouseButton1Click:Connect(function()
+		local modes = {"Walk","Car","Bike"}
+		local idx = table.find(modes, F.VehicleMode) or 1
+		F.VehicleMode = modes[(idx % 3) + 1]
+		veh.Text = "Vehicle: " .. F.VehicleMode
+	end)
+end
+
+keyMenu(functionMenu)
+notify("System", "โหลดสำเร็จ - ซื้อ Basic Hack Tool จาก Sam")
